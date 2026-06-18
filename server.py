@@ -70,7 +70,7 @@ def load_model():
 
 
 @mcp.tool()
-def verify_cad_query(file_path: str, verification_criteria: str) -> dict[str, Any]:
+async def verify_cad_query(file_path: str, verification_criteria: str) -> dict[str, Any]:
     """
     Verify a CAD-Query generated model against specified criteria.
 
@@ -91,7 +91,7 @@ def verify_cad_query(file_path: str, verification_criteria: str) -> dict[str, An
 
     try:
         # Use the actual verification implementation with criteria
-        result = verify_model(file_path, criteria=verification_criteria)
+        result = await verify_model(file_path, criteria=verification_criteria)
 
         logger.info(f"✅ Verification result: {result.status}")
 

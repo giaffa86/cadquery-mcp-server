@@ -1,9 +1,50 @@
 """CAD rendering utilities for generating STL files and PNG views."""
 
 import logging
+import os
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+
+def _prepare_cache() -> None:
+    cache_dir = Path(__file__).resolve().parent.parent / ".cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    os.environ.setdefault("XDG_CACHE_HOME", str(cache_dir))
+
+
+def load_cadquery_result(script_path: Path):
+    """Execute a CadQuery script and return its result object."""
+    _prepare_cache()
+
+    captured_objects = []
+
+    def show_object(obj, *args, **kwargs):
+        captured_objects.append(obj)
+
+    namespace = {
+        "__file__": str(script_path.resolve()),
+        "__name__": "__cadquery_script__",
+        "show_object": show_object,
+    }
+    source = script_path.read_text(encoding="utf-8")
+    exec(compile(source, str(script_path), "exec"), namespace)
+
+    result = captured_objects[-1] if captured_objects else namespace.get("result")
+    if result is None:
+        raise ValueError("CadQuery script did not define result or call show_object(result).")
+
+    return result
+
+
+def get_bounding_box_dimensions(model) -> tuple[float, float, float]:
+    """Return x/y/z bounding-box dimensions for a CadQuery model."""
+    shape = model.val() if hasattr(model, "val") else model
+    if not hasattr(shape, "BoundingBox"):
+        raise ValueError("CadQuery result does not expose a BoundingBox().")
+
+    bbox = shape.BoundingBox()
+    return float(bbox.xlen), float(bbox.ylen), float(bbox.zlen)
 
 
 def generate_stl(script_path: Path, output_path: Path) -> tuple[bool, str]:
@@ -21,24 +62,12 @@ def generate_stl(script_path: Path, output_path: Path) -> tuple[bool, str]:
         # Ensure output directory exists
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Use cq-cli to convert CAD-Query script to STL
-        import subprocess
-        result = subprocess.run([
-            "/Users/rishigundakaram/.pyenv/shims/uv",
-            "run", "-m", "cq_cli.main",
-            "--codec", "stl",
-            "--infile", str(script_path),
-            "--outfile", str(output_path),
-        ], capture_output=True, text=True, timeout=30)
-        
-        if result.returncode == 0:
-            logger.info(f"STL generated successfully: {output_path}")
-            return True, ""
-        else:
-            error_msg = f"CadQuery compilation failed:\n{result.stderr}\n{result.stdout}".strip()
-            logger.error(f"cq-cli execution failed: {result.stderr}")
-            logger.error(f"cq-cli stdout: {result.stdout}")
-            return False, error_msg
+        import cadquery as cq
+
+        result = load_cadquery_result(script_path)
+        cq.exporters.export(result, str(output_path))
+        logger.info(f"STL generated successfully: {output_path}")
+        return True, ""
 
     except Exception as e:
         error_msg = f"Failed to generate STL: {e}. If the error is a timeout, most likely the geometry is invalid."

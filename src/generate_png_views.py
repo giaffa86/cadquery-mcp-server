@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 import textwrap
@@ -31,7 +32,7 @@ def generate_png_views_blender(
     stl_path: Path,
     output_dir: Path,
     base_name: str,
-    blender_executable: str = "blender",
+    blender_executable: str = None,
     image_size: int = 1024,
 ) -> PNGPaths:
     """Render multiple high‑quality PNG views of an STL using headless Blender.
@@ -47,6 +48,12 @@ def generate_png_views_blender(
     Returns:
         PNGPaths with absolute paths to the rendered images.
     """
+    if blender_executable is None:
+        blender_executable = os.environ.get("BLENDER_EXECUTABLE", "blender")
+        windows_default = Path(r"C:\Program Files\Blender Foundation\Blender 5.1\blender.exe")
+        if blender_executable == "blender" and windows_default.exists():
+            blender_executable = str(windows_default)
+
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # Mini‑script executed *inside* Blender
