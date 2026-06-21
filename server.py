@@ -14,8 +14,10 @@ from typing import Any
 import torch
 from mcp.server.fastmcp import FastMCP
 from transformers import AutoModelForCausalLM, AutoTokenizer
-from src.verify_helper import verify_model
+
+from src.export_helper import export_model
 from src.generate_png_views import VerificationResult
+from src.verify_helper import verify_model
 
 # Configure detailed logging for debugging
 log_file = Path(__file__).parent / "mcp_server.log"
@@ -104,6 +106,45 @@ async def verify_cad_query(file_path: str, verification_criteria: str) -> dict[s
             reasoning=f"Verification failed due to unexpected error: {e}",
             criteria=verification_criteria,
         ).model_dump()
+
+
+@mcp.tool()
+def export_cad_query(
+    file_path: str,
+    output_dir: str = "",
+    formats: str = "stl,step",
+    generate_preview: bool = False,
+    image_size: int = 1024,
+) -> dict[str, Any]:
+    """
+    Export a CadQuery Python script to reusable 3D files.
+
+    The export runs in a subprocess so Windows CadQuery/OpenCascade shutdown
+    crashes do not block the MCP server after the files have been written.
+
+    Args:
+        file_path: Path to the CadQuery Python file to export.
+        output_dir: Optional output directory. Defaults to exports/<model name>
+                    beside the script.
+        formats: Comma-separated formats. Supported values: stl, step.
+        generate_preview: When true, also render PNG views from the STL.
+        image_size: Square PNG size in pixels when generate_preview is true.
+
+    Returns:
+        Dict containing export status, output paths, and bounding-box dimensions.
+    """
+    logger.info("MCP Tool Called: export_cad_query")
+    logger.info("File path: %s", file_path)
+    logger.info("Formats: %s", formats)
+
+    result = export_model(
+        file_path=file_path,
+        output_dir=output_dir or None,
+        formats=formats,
+        generate_preview=generate_preview,
+        image_size=image_size,
+    )
+    return result.model_dump()
 
 
 @mcp.tool()

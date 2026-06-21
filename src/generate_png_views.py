@@ -1,10 +1,9 @@
-from pathlib import Path
+import logging
 import os
 import subprocess
 import tempfile
 import textwrap
-import logging
-
+from pathlib import Path
 
 from pydantic import BaseModel
 
@@ -82,33 +81,33 @@ def generate_png_views_blender(
             except AttributeError:
                 print("ERROR: Could not find STL import operator")
                 raise
-        
+
         # Get the imported object (should be the last one added)
         if not scene.objects:
             print("ERROR: No objects found after STL import")
             raise RuntimeError("STL import failed - no objects created")
-        
+
         obj = scene.objects[-1]
         print(f"Successfully imported STL: {{obj.name}}")
 
         # Create dark purple material for the object
         material = bpy.data.materials.new(name="DarkPurpleMaterial")
         material.use_nodes = True
-        
+
         # Clear existing nodes
         for node in material.node_tree.nodes:
             material.node_tree.nodes.remove(node)
-        
+
         # Set up material nodes
         bsdf = material.node_tree.nodes.new(type='ShaderNodeBsdfPrincipled')
         output = material.node_tree.nodes.new(type='ShaderNodeOutputMaterial')
         material.node_tree.links.new(bsdf.outputs['BSDF'], output.inputs['Surface'])
-        
+
         # Set dark purple color (RGB)
         bsdf.inputs['Base Color'].default_value = (0.3, 0.1, 0.6, 1.0)  # Dark purple
         bsdf.inputs['Metallic'].default_value = 0.0
         bsdf.inputs['Roughness'].default_value = 0.4
-        
+
         # Assign material to object
         if obj.data.materials:
             obj.data.materials[0] = material
@@ -144,18 +143,18 @@ def generate_png_views_blender(
         if world is None:
             world = bpy.data.worlds.new("World")
             scene.world = world
-        
+
         world.use_nodes = True
-        
+
         # Clear existing world nodes
         for node in world.node_tree.nodes:
             world.node_tree.nodes.remove(node)
-        
+
         # Create background shader with white color
         bg_node = world.node_tree.nodes.new(type='ShaderNodeBackground')
         output_node = world.node_tree.nodes.new(type='ShaderNodeOutputWorld')
         world.node_tree.links.new(bg_node.outputs['Background'], output_node.inputs['Surface'])
-        
+
         # Set white background color
         bg_node.inputs['Color'].default_value = (1.0, 1.0, 1.0, 1.0)  # Pure white
         bg_node.inputs['Strength'].default_value = 1.0
@@ -163,7 +162,7 @@ def generate_png_views_blender(
         # Configure render settings
         scene.render.engine = 'CYCLES'  # Use Cycles for better material rendering
         scene.cycles.samples = 32  # Lower samples for faster rendering
-        
+
         # Views defined in (theta°, phi°, radius)
         views = {{
             "front": (0, 20, 3.0),
@@ -196,61 +195,61 @@ def generate_png_views_blender(
             scene.render.filepath = output_path
             bpy.ops.render.render(write_still=True)
             print(f"Saved: {{output_path}}")
-            
+
         print("All views rendered successfully!")
         """
     )
 
     # Write temp script and run Blender headless
-    with tempfile.NamedTemporaryFile(suffix=".py", delete=False, mode="w") as tf:
+    with tempfile.NamedTemporaryFile(
+        suffix=".py", delete=False, mode="w", encoding="utf-8"
+    ) as tf:
         tf.write(blender_script)
         temp_script_path = tf.name
-    
-    print(f"DEBUG: Blender script saved to: {temp_script_path}")
-    print(f"DEBUG: Running Blender with STL: {stl_path}")
-    print(f"DEBUG: Output directory: {output_dir}")
-    
+
+    logger.debug("Blender script saved to: %s", temp_script_path)
+    logger.debug("Running Blender with STL: %s", stl_path)
+    logger.debug("Output directory: %s", output_dir)
+
     try:
         result = subprocess.run([
             blender_executable,
             "-b",              # headless / background mode
             "-P", temp_script_path      # run this Python script inside Blender
         ], check=True, capture_output=True, text=True)
-        
-        print("DEBUG: Blender stdout:")
-        print(result.stdout)
+
+        logger.debug("Blender stdout:\n%s", result.stdout)
         if result.stderr:
-            print("DEBUG: Blender stderr:")
-            print(result.stderr)
-            
+            logger.debug("Blender stderr:\n%s", result.stderr)
+
     except subprocess.CalledProcessError as e:
-        print(f"DEBUG: Blender failed with return code {e.returncode}")
-        print("DEBUG: Blender stdout:")
-        print(e.stdout)
-        print("DEBUG: Blender stderr:")
-        print(e.stderr)
-        print(f"DEBUG: You can manually inspect the script at: {temp_script_path}")
+        logger.debug("Blender failed with return code %s", e.returncode)
+        logger.debug("Blender stdout:\n%s", e.stdout)
+        logger.debug("Blender stderr:\n%s", e.stderr)
+        logger.debug("You can manually inspect the script at: %s", temp_script_path)
         raise
-    
+
     # Check if files were actually created
     expected_files = [
         output_dir / f"{base_name}_front.png",
-        output_dir / f"{base_name}_right.png", 
+        output_dir / f"{base_name}_right.png",
         output_dir / f"{base_name}_top.png",
         output_dir / f"{base_name}_iso.png",
         output_dir / f"{base_name}_back_left.png",
         output_dir / f"{base_name}_bottom_right.png",
     ]
-    
-    print("DEBUG: Checking for generated files:")
+
+    logger.debug("Checking for generated files:")
     for file_path in expected_files:
         exists = file_path.exists()
         logger.info(f"  {file_path}: {'EXISTS' if exists else 'MISSING'}")
-        
+        if not exists:
+            raise FileNotFoundError(f"Blender did not create expected PNG: {file_path}")
+
     # Clean up temp script only if everything worked
     try:
         Path(temp_script_path).unlink()
-    except:
+    except OSError:
         pass
 
     return PNGPaths(
