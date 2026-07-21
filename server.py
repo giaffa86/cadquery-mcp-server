@@ -7,27 +7,30 @@ It integrates with Claude to validate 3D models before presenting results to use
 """
 
 import logging
+import os
 import sys
 from pathlib import Path
-from typing import Any
 
-import torch
 from mcp.server.fastmcp import FastMCP
-from transformers import AutoModelForCausalLM, AutoTokenizer
 
-from src.export_helper import export_model
+from src.export_helper import ExportResult, export_model
 from src.generate_png_views import VerificationResult
+from src.models import GenerationResult
 from src.verify_helper import verify_model
 
-# Configure detailed logging for debugging
-log_file = Path(__file__).parent / "mcp_server.log"
+# Keep protocol stdout clean and avoid writing inside an installed site-packages.
+log_file = Path(os.getenv("CADQUERY_MCP_LOG_FILE", Path.cwd() / "mcp_server.log"))
+log_handlers: list[logging.Handler] = [logging.StreamHandler(sys.stderr)]
+try:
+    log_handlers.append(logging.FileHandler(log_file, mode="a"))
+except OSError:
+    pass
 logging.basicConfig(
-    level=logging.DEBUG,
+    level=getattr(
+        logging, os.getenv("CADQUERY_MCP_LOG_LEVEL", "INFO").upper(), logging.INFO
+    ),
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    handlers=[
-        logging.StreamHandler(sys.stderr),
-        logging.FileHandler(log_file, mode="a"),
-    ],
+    handlers=log_handlers,
 )
 logger = logging.getLogger(__name__)
 
@@ -43,6 +46,8 @@ def load_model():
     """Load the HuggingFace model for code generation"""
     global model, tokenizer
     try:
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+
         logger.info("Loading HuggingFace model: ricemonster/codegpt-small-sft")
 
         # Load tokenizer with original inference settings
@@ -71,51 +76,58 @@ def load_model():
 # Model will be loaded lazily when first needed
 
 
-@mcp.tool()
-async def verify_cad_query(file_path: str, verification_criteria: str) -> dict[str, Any]:
+@mcp.tool(structured_output=True)
+async def verify_cad_query(
+    file_path: str, verification_criteria: str
+) -> VerificationResult:
     """
-    Verify a CAD-Query generated model against specified criteria.
+    Verify a CadQuery Python model with criterion-level evidence.
 
-    This tool generates STL files and PNG views (right, top, down, iso) of the model
-    and validates it against the specified criteria.
+    Use this after creating or editing a script. It performs static checks,
+    controlled execution, STEP export, and deterministic geometry/topology checks.
+    Vision is used only for unresolved visual criteria when configured. Explicit
+    dimensions must include units. Returns PASS, FAIL, INCONCLUSIVE, or ERROR;
+    an unverified hard constraint never becomes PASS.
 
     Args:
-        file_path: Path to the CAD-Query Python file to verify
-        verification_criteria: Description of what aspects to verify
-                              (e.g., "coffee mug with handle, 10cm height, 8cm diameter")
+        file_path: Absolute path or path relative to the server working directory.
+        verification_criteria: Original user constraints, with explicit units and
+            tolerances when dimensions matter.
 
     Returns:
-        Dict containing verification status and details
+        Per-criterion expected/detected values, evidence, confidence, geometry,
+        artifacts, timings, cache use, and minimal correction suggestions.
     """
-    logger.info("🔍 MCP Tool Called: verify_cad_query")
-    logger.info(f"📁 File path: {file_path}")
-    logger.info(f"📋 Verification criteria: {verification_criteria}")
+    logger.info("MCP tool called: verify_cad_query")
+    logger.info("File path: %s", file_path)
+    logger.info("Verification criteria: %s", verification_criteria)
 
     try:
         # Use the actual verification implementation with criteria
         result = await verify_model(file_path, criteria=verification_criteria)
 
-        logger.info(f"✅ Verification result: {result.status}")
+        logger.info("Verification result: %s", result.status)
 
-        return result.model_dump()
+        return result
 
     except Exception as e:
-        logger.error(f"❌ Verification failed with exception: {e}", exc_info=True)
+        logger.error("Verification failed with exception: %s", e, exc_info=True)
         return VerificationResult(
-            status="FAIL",
+            status="ERROR",
             reasoning=f"Verification failed due to unexpected error: {e}",
             criteria=verification_criteria,
-        ).model_dump()
+        )
 
 
-@mcp.tool()
+@mcp.tool(structured_output=True)
 def export_cad_query(
     file_path: str,
     output_dir: str = "",
     formats: str = "stl,step",
     generate_preview: bool = False,
-    image_size: int = 1024,
-) -> dict[str, Any]:
+    image_size: int = 512,
+    timeout_seconds: int = 0,
+) -> ExportResult:
     """
     Export a CadQuery Python script to reusable 3D files.
 
@@ -129,9 +141,10 @@ def export_cad_query(
         formats: Comma-separated formats. Supported values: stl, step.
         generate_preview: When true, also render PNG views from the STL.
         image_size: Square PNG size in pixels when generate_preview is true.
+        timeout_seconds: Execution timeout; zero uses CADQUERY_MCP_EXECUTION_TIMEOUT.
 
     Returns:
-        Dict containing export status, output paths, and bounding-box dimensions.
+        Structured export status, artifact paths, and bounding-box dimensions.
     """
     logger.info("MCP Tool Called: export_cad_query")
     logger.info("File path: %s", file_path)
@@ -143,48 +156,49 @@ def export_cad_query(
         formats=formats,
         generate_preview=generate_preview,
         image_size=image_size,
+        timeout_seconds=timeout_seconds or None,
     )
-    return result.model_dump()
+    return result
 
 
-@mcp.tool()
-def generate_cad_query(description: str, parameters: str = "") -> dict[str, Any]:
+@mcp.tool(structured_output=True)
+def generate_cad_query(description: str, parameters: str = "") -> GenerationResult:
     """
-    Generate CAD-Query Python script from natural language description.
+    Experimentally generate CadQuery code with an optional local model.
 
-    Uses the ricemonster/codegpt-small-sft model to generate CAD-Query code
-    from natural language descriptions. The generated code may not be valid
-    but can be used to edit the original file.
-
-    Example prompt formats (specify spatial units):
-    - "The design features a cube with smooth edges and flat faces. It measures 0.5734 units in length, 0.6253 units in width, and 0.3000 units in height."
-    - "The design consists of a rectangular block and a cylindrical object. The block has a length of about 0.75, a width of 0.375, and a height of 0.125. The cylinder, which is hollow, has a length and width of about 0.375 and a height of 0.21875. These parts are joined together to form the final shape."
-    - "The design features a rectangular prism with a series of indented and protruding sections. The final part measures 0.75 units in length, 0.375 units in width, and 0.0625 units in height."
-    - "This design features a small rectangular box with rounded edges and two circular holes on one face. The box measures roughly 0.75 units long, 0.234 units wide, and 0.0703 units tall."
+    Use only when the `generation` extra is installed and the client cannot generate
+    code itself. The result is not validated and must be passed to verify_cad_query.
+    Host-model generation is preferred until a separate benchmark proves a local
+    quality advantage.
 
     Args:
-        description: Natural language description of the desired 3D model
+        description: Natural-language shape and feature description.
+        parameters: Explicit dimensions, units, tolerances, and constraints.
 
     Returns:
-        Dict containing generated script and status
+        Generated code or an actionable optional-extra error.
     """
-    logger.info("🔧 MCP Tool Called: generate_cad_query")
-    logger.info(f"📝 Description: {description}")
+    logger.info("MCP tool called: generate_cad_query")
+    logger.info("Description: %s", description)
 
     # Load model if not already loaded
     if model is None or tokenizer is None:
         logger.info("Loading model on first use...")
         if not load_model():
             logger.error("Failed to load model")
-            return {
-                "status": "ERROR",
-                "message": "Failed to load model. Please check server logs.",
-                "description": description,
-                "parameters": parameters,
-                "generated_code": None,
-            }
+            return GenerationResult(
+                status="ERROR",
+                message=(
+                    "Failed to load optional generation model. Install it with "
+                    "`uv sync --extra generation`; verification does not require it."
+                ),
+                description=description,
+                parameters=parameters,
+            )
 
     try:
+        import torch
+
         # Combine description and parameters for input
         full_prompt = f"{description} {parameters}".strip()
 
@@ -210,28 +224,31 @@ def generate_cad_query(description: str, parameters: str = "") -> dict[str, Any]
         # Decode generated text
         generated_code = tokenizer.decode(outputs[0], skip_special_tokens=True).strip()
 
-        result = {
-            "status": "SUCCESS",
-            "message": "CAD code generated successfully",
-            "description": description,
-            "parameters": parameters,
-            "generated_code": generated_code,
-        }
+        result = GenerationResult(
+            status="SUCCESS",
+            message="CAD code generated successfully",
+            description=description,
+            parameters=parameters,
+            generated_code=generated_code,
+        )
 
-        logger.info(f"✅ Generation result: {result['status']}")
+        logger.info("Generation result: %s", result.status)
         return result
 
     except Exception as e:
         logger.error(f"Error generating CAD code: {e}")
-        return {
-            "status": "ERROR",
-            "message": f"Error generating CAD code: {str(e)}",
-            "description": description,
-            "parameters": parameters,
-            "generated_code": None,
-        }
+        return GenerationResult(
+            status="ERROR",
+            message=f"Error generating CAD code: {e}",
+            description=description,
+            parameters=parameters,
+        )
+
+
+def main() -> None:
+    """Run the MCP server over stdio; diagnostics remain on stderr/log file."""
+    mcp.run(transport="stdio")
 
 
 if __name__ == "__main__":
-    # Run the server
-    mcp.run(transport="stdio")
+    main()

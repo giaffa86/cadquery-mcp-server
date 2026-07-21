@@ -3,6 +3,7 @@ name = "cadquery-mcp-server"
 version = "0.1.0"
 description = "MCP Server for CAD Verification with CadQuery"
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.11"
 authors = [
     {name = "CadQuery MCP Server"}
@@ -11,27 +12,32 @@ keywords = ["mcp", "cadquery", "cad", "verification", "3d", "modeling"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
 ]
 
 dependencies = [
   "cadquery-cli",
-  "transformers",
-  "torch",
   "mcp",
   "openai>=1.93.0",
+]
+
+[project.optional-dependencies]
+generation = [
+  "transformers",
+  "torch",
 ]
 
 [project.scripts]
 cadquery-mcp-server = "server:main"
 
+[tool.setuptools]
+py-modules = ["server"]
+
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["server*"]
+include = ["src*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

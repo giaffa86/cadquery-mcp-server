@@ -13,6 +13,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from .config import Settings
 from .generate_png_views import generate_png_views_blender
 
 logger = logging.getLogger(__name__)
@@ -49,7 +50,7 @@ def _failure(
 def _resolve_file_path(file_path: str) -> Path:
     path = Path(file_path)
     if not path.is_absolute():
-        path = PROJECT_ROOT / path
+        path = Path.cwd() / path
     return path.resolve()
 
 
@@ -57,7 +58,7 @@ def _resolve_output_dir(output_dir: str | None, script_path: Path) -> Path:
     if output_dir:
         path = Path(output_dir)
         if not path.is_absolute():
-            path = PROJECT_ROOT / path
+            path = Path.cwd() / path
         return path.resolve()
 
     return (script_path.parent / "exports" / script_path.stem).resolve()
@@ -186,10 +187,12 @@ def export_model(
     output_dir: str | None = None,
     formats: str = "stl,step",
     generate_preview: bool = False,
-    image_size: int = 1024,
-    timeout_seconds: int = 60,
+    image_size: int = 512,
+    timeout_seconds: int | None = None,
 ) -> ExportResult:
     """Export a CadQuery script to CAD files and optional rendered PNG previews."""
+    settings = Settings.from_env()
+    timeout_seconds = timeout_seconds or settings.execution_timeout_seconds
     script_path = _resolve_file_path(file_path)
     resolved_output_dir = _resolve_output_dir(output_dir, script_path)
 
@@ -224,7 +227,10 @@ def export_model(
                 stl_path,
                 preview_dir,
                 script_path.stem,
+                blender_executable=settings.blender_executable,
                 image_size=image_size,
+                render_engine=settings.render_engine,
+                timeout_seconds=settings.render_timeout_seconds,
             )
             preview_files = {
                 name: str(path.resolve())

@@ -35,7 +35,9 @@ class ExportHelperTests(unittest.TestCase):
         model_path.write_text(textwrap.dedent(source).strip() + "\n", encoding="utf-8")
         return model_path
 
-    def completed_export(self, exported_files: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    def completed_export(
+        self, exported_files: dict[str, str]
+    ) -> subprocess.CompletedProcess[str]:
         payload = {
             "bounding_box_mm": [58.0, 62.0, 10.0],
             "exported_files": exported_files,
@@ -121,18 +123,21 @@ class ExportHelperTests(unittest.TestCase):
             bottom_right=preview_dir / "model_bottom_right.png",
         )
 
-        with patch(
-            "src.export_helper.subprocess.run",
-            return_value=self.completed_export(
-                {
-                    "step": str(step_path),
-                    "stl": str(stl_path),
-                }
-            ),
-        ) as subprocess_run, patch(
-            "src.export_helper.generate_png_views_blender",
-            return_value=preview_paths,
-        ) as render_previews:
+        with (
+            patch(
+                "src.export_helper.subprocess.run",
+                return_value=self.completed_export(
+                    {
+                        "step": str(step_path),
+                        "stl": str(stl_path),
+                    }
+                ),
+            ) as subprocess_run,
+            patch(
+                "src.export_helper.generate_png_views_blender",
+                return_value=preview_paths,
+            ) as render_previews,
+        ):
             result = export_helper.export_model(
                 str(model_path),
                 output_dir=str(output_dir),
@@ -143,7 +148,9 @@ class ExportHelperTests(unittest.TestCase):
         self.assertEqual(result.status, "SUCCESS")
         self.assertEqual(subprocess_run.call_args.args[0][-1], "step,stl")
         render_previews.assert_called_once()
-        self.assertEqual(result.preview_files["iso"], str((preview_dir / "model_iso.png").resolve()))
+        self.assertEqual(
+            result.preview_files["iso"], str((preview_dir / "model_iso.png").resolve())
+        )
 
 
 if __name__ == "__main__":

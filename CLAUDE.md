@@ -1,90 +1,52 @@
-# MCP Server for CAD Verification
+# CadQuery MCP developer guide
 
-This directory contains the MCP (Model Context Protocol) server that provides CAD verification capabilities for Claude.
+Use `uv sync` for the core server. Torch/Transformers are optional and installed
+only with `uv sync --extra generation`.
 
-## Setup Instructions
+## Commands
 
-### Install MCP Dependencies
 ```bash
-uv sync --extra cad
-```
-
-### Test MCP Server Functionality
-```bash
-uv run python tests/test_server.py
-```
-
-### Test with MCP Inspector (Interactive)
-```bash
+uv run python server.py
 uv run mcp dev server.py
+uv run python -m unittest discover -s tests -v
+uv run python -m evaluations.evaluate --quality --report-name final
+uv run ruff check server.py src tests evaluations
 ```
 
-### Run Evaluations
-```bash
-uv run python evaluations/evaluate_verify.py
+The opt-in integration suite uses real CadQuery:
+
+```powershell
+$env:CADQUERY_MCP_RUN_INTEGRATION = "1"
+uv run python -m unittest tests.test_cadquery_integration -v
+Remove-Item Env:\CADQUERY_MCP_RUN_INTEGRATION
 ```
 
-### Configure Claude Desktop
-See `README.md` for complete Claude Desktop integration instructions.
+## Architecture and invariants
 
-## MCP Server Features
+- `src/prompt_normalizer.py` extracts only explicit millimetre-normalized facts.
+- `src/static_validation.py` rejects syntax, imports, and calls outside the CAD
+  policy before execution.
+- `src/geometry_executor.py` runs `src/geometry_worker.py` in a bounded child,
+  emits STEP, and caches geometry independently of criteria.
+- `src/verify_helper.py` evaluates every recognized criterion and aggregates
+  `PASS`, `FAIL`, `INCONCLUSIVE`, or `ERROR`.
+- `src/generate_png_views.py` renders only four 512 px Eevee views by default.
+- `src/openai_verifier.py` sends one low-detail request for unresolved visual
+  criteria only.
+- `src/models.py` is the stable Pydantic/MCP output contract.
 
-The current implementation includes:
-- **Comprehensive logging**: All verification requests logged to `mcp/mcp_server.log`
-- **File validation**: Checks file existence and Python file type
-- **Detailed error handling**: Descriptive error messages for debugging  
-- **Test suite**: `tests/test_server.py` for automated testing
-- **Evaluation harness**: `evaluations/` directory with test models and verification scripts
+A hard failed criterion forces `FAIL`. A hard unresolved criterion forces
+`INCONCLUSIVE`; it must never become `PASS`. Dimensions available from geometry
+must never be estimated from images. MCP stdout is reserved for the transport;
+diagnostics go to stderr and `mcp_server.log`.
 
-## MCP Server Status
+## Change discipline
 
-### Verification Tool
-Current verification logic is a **dummy implementation** that always returns `PASS`. This provides the framework for future enhancements:
-- Parse CAD-Query code syntax
-- Execute model generation
-- Analyze resulting geometry dimensions
-- Validate specific design criteria
-- Advanced geometric analysis
+Every behavioral change starts with a regression case or measurement. Run the
+complete deterministic quality command after each retained iteration. Do not
+compare the historical 23-case artifact to the final suite: it had no negative
+labels and the baseline evaluator could not execute. Record iteration decisions
+in `evaluations/ITERATIONS.md` and add real failures to `evaluations/cases.json`.
 
-### Code Generation Tool
-The `generate_cad_query` tool is **fully implemented** using the HuggingFace model `ricemonster/codegpt-small-sft`:
-- Loads GPT-2 based model for code generation
-- Generates CAD-Query Python scripts from natural language descriptions
-- Handles parameters and constraints
-- Returns complete executable CAD scripts
-- Includes comprehensive error handling and logging
-
-## Tool Usage
-
-### Verification Tool
-The server provides a `verify_cad_query` tool with two parameters:
-- **`file_path`**: Path to the CAD-Query Python file to verify
-- **`verification_criteria`**: Description of what to verify (e.g., "coffee mug with handle, 10cm height, 8cm diameter")
-
-**Example usage:**
-```
-verify_cad_query(
-    file_path="evaluations/test_models/coffee_mug.py",
-    verification_criteria="coffee mug with handle, 10cm height, 8cm diameter"
-)
-```
-
-### Code Generation Tool
-The server provides a `generate_cad_query` tool with two parameters:
-- **`description`**: Natural language description of the desired 3D model
-- **`parameters`**: Optional specific dimensions or constraints
-
-**Example usage:**
-```
-generate_cad_query(
-    description="simple box",
-    parameters="10x10x10 mm"
-)
-```
-
-**Returns:**
-- `status`: SUCCESS/ERROR
-- `message`: Status description
-- `generated_code`: Complete CAD-Query Python script
-- `description`: Original description
-- `parameters`: Original parameters
+See `README.md` for configuration, tool contracts, final metrics, limitations,
+and the prioritized backlog.

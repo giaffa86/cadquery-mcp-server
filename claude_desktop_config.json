@@ -1,16 +1,9 @@
 {
   "mcpServers": {
     "cad-verification": {
-      "command": "/Users/rishigundakaram/.pyenv/shims/uv",
-      "args": [
-          "--directory",
-          "/Users/rishigundakaram/Desktop/doodles/3d-print/cadquery-mcp-server",
-          "run",
-          "server.py"
-      ],
-      "env": {
-      }
+      "command": "cadquery-mcp-server",
+      "args": [],
+      "env": {}
     }
   }
 }
-

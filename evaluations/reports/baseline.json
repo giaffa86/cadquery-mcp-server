@@ -1,0 +1,32 @@
+{
+  "schema_version": "1.0",
+  "captured_at": "2026-07-21T11:49:00+02:00",
+  "unit_tests": {
+    "passed": 14,
+    "skipped": 1,
+    "duration_seconds": 0.065
+  },
+  "evaluation": {
+    "status": "ERROR",
+    "error": "UnicodeEncodeError on Windows cp1252 before loading test cases",
+    "same_suite_metrics_available": false,
+    "additional_blockers": [
+      "test_cases directory missing; only test_cases.zip existed",
+      "async verify_cad_query called without await",
+      "removed src/ai_3d_print/render_views.py path referenced",
+      "absolute paths from another machine in historical output"
+    ]
+  },
+  "historical_artifact_not_comparable": {
+    "cases": 23,
+    "accuracy": 0.8260869565,
+    "precision": 1.0,
+    "recall": 0.8260869565,
+    "f1": 0.9047619048,
+    "negative_cases": 0,
+    "false_positive_rate": null,
+    "reason": "Every historical expected label was PASS, so false positives were unmeasurable."
+  },
+  "server_import_ms": 7136.253,
+  "notes": "No baseline end-to-end latency or prompt-adherence result can be claimed because the initial evaluator did not execute."
+}

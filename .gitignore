@@ -135,3 +135,5 @@ mcp_server.log
 
 # Local CAD experiments and generated model outputs
 scratch/
+.test-tmp/
+evaluations/.tmp/

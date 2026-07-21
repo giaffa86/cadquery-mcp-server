@@ -32,7 +32,9 @@ def load_cadquery_result(script_path: Path):
 
     result = captured_objects[-1] if captured_objects else namespace.get("result")
     if result is None:
-        raise ValueError("CadQuery script did not define result or call show_object(result).")
+        raise ValueError(
+            "CadQuery script did not define result or call show_object(result)."
+        )
 
     return result
 
@@ -73,4 +75,3 @@ def generate_stl(script_path: Path, output_path: Path) -> tuple[bool, str]:
         error_msg = f"Failed to generate STL: {e}. If the error is a timeout, most likely the geometry is invalid."
         logger.error(error_msg)
         return False, error_msg
-

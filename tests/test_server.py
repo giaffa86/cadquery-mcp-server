@@ -1,254 +1,201 @@
-#!/usr/bin/env python3
-"""
-Test script for the CAD Verification MCP Server
+"""Tests for the CAD verification MCP server entry points."""
 
-This script tests the verify_cad_query tool functionality and helps debug MCP integration.
-"""
-
-import json
-import subprocess
-import sys
+import asyncio
+import logging
+import shutil
+import textwrap
+import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+import server
+from src.export_helper import ExportResult
+from src.models import GeometryExecution, GeometryProperties
+
+logging.disable(logging.CRITICAL)
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+TEST_TMP_ROOT = PROJECT_ROOT / ".test-tmp"
 
 
-def test_server_basic():
-    """Test basic server functionality"""
-    print("🧪 Testing MCP server basic functionality...")
-
-    try:
-        # Test server import
-        sys.path.append(str(Path(__file__).parent.parent))
-        import server
-
-        print("✅ Server imports successfully")
-
-        # Test tool function directly
-        result = server.verify_cad_query("test_file.py", "test criteria")
-        print(f"✅ verify_cad_query function works: {result}")
-
-        return True
-    except Exception as e:
-        print(f"❌ Basic test failed: {e}")
-        return False
+def tearDownModule() -> None:
+    shutil.rmtree(TEST_TMP_ROOT, ignore_errors=True)
 
 
-def test_with_real_file():
-    """Test with an actual CAD file"""
-    print("\n🧪 Testing with real CAD file...")
+class ServerToolTests(unittest.TestCase):
+    def setUp(self) -> None:
+        TEST_TMP_ROOT.mkdir(exist_ok=True)
+        test_name = self.id().rsplit(".", 1)[-1]
+        self.temp_dir = TEST_TMP_ROOT / f"cadquery-mcp-{test_name}"
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+        self.temp_dir.mkdir(parents=True)
 
-    # Create a simple test file
-    test_file = Path("test_box.py")
-    test_content = """import cadquery as cq
-result = cq.Workplane("XY").box(10, 10, 10)
-show_object(result)
-"""
+    def tearDown(self) -> None:
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
 
-    try:
-        test_file.write_text(test_content)
-        print(f"✅ Created test file: {test_file}")
+    def write_model(self, source: str, name: str = "model.py") -> Path:
+        model_path = self.temp_dir / name
+        model_path.write_text(textwrap.dedent(source).strip() + "\n", encoding="utf-8")
+        return model_path
 
-        # Test verification with default output
-        sys.path.append(str(Path(__file__).parent.parent))
-        import server
+    def test_entry_point_and_mcp_output_schemas_are_concrete(self) -> None:
+        self.assertTrue(callable(server.main))
+        tools = {tool.name: tool for tool in asyncio.run(server.mcp.list_tools())}
+        verify_schema = tools["verify_cad_query"].outputSchema
+        self.assertIn("criterion_results", verify_schema["properties"])
+        self.assertIn("timings", verify_schema["properties"])
+        self.assertNotIn("additionalProperties", verify_schema)
+        self.assertIn(
+            "exported_files", tools["export_cad_query"].outputSchema["properties"]
+        )
 
-        result = server.verify_cad_query(str(test_file), "simple 10x10x10 box")
-        # print(f"✅ Verification result: {json.dumps(result, indent=2)}")
+    def verify(self, file_path: Path | str, criteria: str) -> dict[str, str]:
+        return asyncio.run(
+            server.verify_cad_query(str(file_path), criteria)
+        ).model_dump()
 
-        # Cleanup
-        test_file.unlink()
-        print("✅ Cleaned up test file")
+    def test_verify_reports_missing_file_as_error(self) -> None:
+        result = self.verify(self.temp_dir / "missing.py", "simple box")
 
-        return True
-    except Exception as e:
-        print(f"❌ Real file test failed: {e}")
-        if test_file.exists():
-            test_file.unlink()
-        return False
+        self.assertEqual(result["status"], "ERROR")
+        self.assertIn("Input file does not exist", result["reasoning"])
+        self.assertEqual(result["criteria"], "simple box")
 
+    def test_verify_rejects_non_python_files(self) -> None:
+        model_path = self.write_model("not python", name="model.txt")
 
-def test_with_custom_output_path():
-    """Test verification with custom output path"""
-    print("\n🧪 Testing with custom output path...")
+        result = self.verify(model_path, "simple box")
 
-    # Create a simple test file
-    test_file = Path("test_cylinder.py")
-    test_content = """import cadquery as cq
-result = cq.Workplane("XY").cylinder(5, 20)
-show_object(result)
-"""
+        self.assertEqual(result["status"], "ERROR")
+        self.assertIn("File must be a Python", result["reasoning"])
 
-    try:
-        test_file.write_text(test_content)
-        print(f"✅ Created test file: {test_file}")
+    def test_verify_fast_geometry_passes_matching_box_dimensions(self) -> None:
+        model_path = self.write_model(
+            """
+            result = object()
+            show_object(result)
+            """
+        )
 
-        # Test verification with custom output path
-        custom_output = Path("custom_outputs")
-        sys.path.append(str(Path(__file__).parent.parent))
-        from src.ai_3d_print.verify_helper import verify_model
+        with patch(
+            "src.verify_helper.execute_geometry", return_value=self.geometry_execution()
+        ):
+            result = self.verify(model_path, "rectangular box, 10x20x30 mm")
 
-        result = verify_model(str(test_file), "simple cylinder", str(custom_output))
-        print(f"✅ Verification with custom output: {json.dumps(result, indent=2)}")
+        self.assertEqual(result["status"], "PASS")
+        self.assertEqual(result["adherence_score"], 1.0)
+        self.assertEqual(
+            result["criterion_results"][0]["method"], "cadquery_bounding_box"
+        )
 
-        # Check if files were created in custom location
-        expected_dir = custom_output / "test_cylinder"
-        if expected_dir.exists():
-            print(f"✅ Custom output directory created: {expected_dir}")
-        else:
-            print(f"❌ Custom output directory not found: {expected_dir}")
+    def test_verify_fast_geometry_fails_mismatched_box_dimensions(self) -> None:
+        model_path = self.write_model(
+            """
+            result = object()
+            show_object(result)
+            """
+        )
 
-        # Cleanup
-        # test_file.unlink()
-        # if custom_output.exists():
-        #     import shutil
-        #     shutil.rmtree(custom_output)
-        #     print("✅ Cleaned up custom output directory")
+        with patch(
+            "src.verify_helper.execute_geometry", return_value=self.geometry_execution()
+        ):
+            result = self.verify(model_path, "rectangular box, 10x20x31 mm")
 
-        return True
-    except Exception as e:
-        print(f"❌ Custom output test failed: {e}")
-        if test_file.exists():
-            test_file.unlink()
-        # Cleanup custom output if it exists
-        custom_output = Path("custom_outputs")
-        if custom_output.exists():
-            import shutil
+        self.assertEqual(result["status"], "FAIL")
+        self.assertEqual(result["adherence_score"], 0.0)
+        self.assertEqual(result["failed_criteria"], ["bounding_box"])
 
-            shutil.rmtree(custom_output)
-        return False
+    def test_verify_can_match_dimensions_independent_of_orientation(self) -> None:
+        model_path = self.write_model(
+            """
+            result = object()
+            show_object(result)
+            """
+        )
 
+        with patch(
+            "src.verify_helper.execute_geometry", return_value=self.geometry_execution()
+        ):
+            result = self.verify(model_path, "rectangular box, 30x10x20 mm")
 
-def test_generate_cad_query():
-    """Test CAD code generation functionality"""
-    print("\n🧪 Testing CAD code generation...")
+        self.assertEqual(result["status"], "PASS")
+        self.assertIn(
+            "orientation independent", result["criterion_results"][0]["evidence"]
+        )
 
-    try:
-        sys.path.append(str(Path(__file__).parent.parent))
-        import server
+    def geometry_execution(self) -> GeometryExecution:
+        return GeometryExecution(
+            success=True,
+            geometry=GeometryProperties(
+                bounding_box_mm=(10.0, 20.0, 30.0),
+                volume_mm3=6000.0,
+                area_mm2=2200.0,
+                center_of_mass_mm=(0.0, 0.0, 0.0),
+                solids=1,
+                shells=1,
+                faces=6,
+                edges=12,
+                vertices=8,
+                valid=True,
+                disconnected_bodies=False,
+            ),
+        )
 
-        # Test basic generation
-        result = server.generate_cad_query("simple box", "10x10x10 mm")
-        print(f"✅ Generation result status: {result['status']}")
+    def test_unverified_hard_feature_never_becomes_pass(self) -> None:
+        model_path = self.write_model("result = object()")
+        with patch(
+            "src.verify_helper.execute_geometry", return_value=self.geometry_execution()
+        ):
+            result = self.verify(model_path, "box 10x20x30 mm with a handle")
+        self.assertEqual(result["status"], "INCONCLUSIVE")
+        self.assertEqual(result["inconclusive_criteria"], ["feature_handle"])
+        self.assertEqual(result["adherence_score"], 0.5)
 
-        if result["status"] == "SUCCESS":
-            print("✅ Generated code preview:")
-            print(
-                result["generated_code"][:200] + "..."
-                if len(result["generated_code"]) > 200
-                else result["generated_code"]
+    def test_contradictory_prompt_is_inconclusive_without_execution(self) -> None:
+        model_path = self.write_model("result = object()")
+        with patch("src.verify_helper.execute_geometry") as execute:
+            result = self.verify(
+                model_path, "simultaneously solid and hollow body 10x20x30 mm"
             )
-        else:
-            print(f"⚠️  Generation failed: {result['message']}")
+        self.assertEqual(result["status"], "INCONCLUSIVE")
+        self.assertTrue(result["normalized_prompt"]["contradictions"])
+        execute.assert_not_called()
 
-        # Test another shape
-        result2 = server.generate_cad_query("cylinder", "radius 5mm, height 20mm")
-        print(f"✅ Second generation status: {result2['status']}")
+    def test_generate_cad_query_reports_model_load_failure(self) -> None:
+        with (
+            patch.object(server, "model", None),
+            patch.object(server, "tokenizer", None),
+            patch.object(server, "load_model", return_value=False),
+        ):
+            result = server.generate_cad_query("simple box", "10x10x10 mm").model_dump()
 
-        return True
-    except Exception as e:
-        print(f"❌ CAD generation test failed: {e}")
-        return False
+        self.assertEqual(result["status"], "ERROR")
+        self.assertIn("Failed to load optional generation model", result["message"])
+        self.assertIsNone(result["generated_code"])
 
-
-def test_mcp_inspector():
-    """Test using MCP Inspector"""
-    print("\n🧪 Testing with MCP Inspector...")
-    print("Note: This requires mcp to be installed and will open interactive mode")
-
-    try:
-        # Check if mcp is available
-        result = subprocess.run(["mcp", "version"], capture_output=True, text=True)
-        if result.returncode != 0:
-            print("❌ MCP CLI not found. Install with: pip install mcp")
-            return False
-
-        print(f"✅ MCP CLI found: {result.stdout.strip()}")
-        print("\n📋 To test interactively, run:")
-        print("   mcp dev server.py")
-        print("\nThen test the verify_cad_query tool with:")
-        print(
-            '   {"file_path": "examples/box.py", "verification_criteria": "simple box"}'
+    def test_export_cad_query_returns_export_result(self) -> None:
+        export_result = ExportResult(
+            status="SUCCESS",
+            message="CAD model exported successfully.",
+            source_file=str(self.temp_dir / "model.py"),
+            output_dir=str(self.temp_dir / "exports"),
+            exported_files={"stl": str(self.temp_dir / "exports" / "model.stl")},
+            bounding_box_mm=(10.0, 20.0, 30.0),
         )
 
-        return True
-    except Exception as e:
-        print(f"❌ MCP Inspector test failed: {e}")
-        return False
+        with patch.object(server, "export_model", return_value=export_result):
+            result = server.export_cad_query(
+                str(self.temp_dir / "model.py"),
+                output_dir=str(self.temp_dir / "exports"),
+                formats="stl",
+            ).model_dump()
 
-
-def test_claude_desktop_config():
-    """Generate Claude Desktop configuration"""
-    print("\n🧪 Generating Claude Desktop configuration...")
-
-    try:
-        server_path = Path(__file__).parent.parent / "server.py"
-        abs_server_path = server_path.resolve()
-
-        config = {
-            "mcpServers": {
-                "cad-verification": {
-                    "command": "python",
-                    "args": [str(abs_server_path)],
-                    "env": {},
-                }
-            }
-        }
-
-        config_file = Path("claude_desktop_config.json")
-        config_file.write_text(json.dumps(config, indent=2))
-
-        print(f"✅ Generated config file: {config_file}")
-        print("📋 Copy this to your Claude Desktop config location:")
-        print(
-            "   macOS: ~/Library/Application Support/Claude/claude_desktop_config.json"
+        self.assertEqual(result["status"], "SUCCESS")
+        self.assertEqual(
+            result["exported_files"]["stl"],
+            str(self.temp_dir / "exports" / "model.stl"),
         )
-        print("   Windows: %APPDATA%/Claude/claude_desktop_config.json")
-
-        return True
-    except Exception as e:
-        print(f"❌ Config generation failed: {e}")
-        return False
-
-
-def main():
-    """Run all tests"""
-    print("🚀 CAD Verification MCP Server Tests\n")
-
-    # Change to project root directory
-    project_dir = Path(__file__).parent.parent
-    original_dir = Path.cwd()
-
-    try:
-        import os
-
-        os.chdir(project_dir)
-        print(f"📁 Working directory: {project_dir}")
-
-        tests = [
-            test_server_basic,
-            test_with_real_file,
-            test_with_custom_output_path,
-            # test_generate_cad_query,
-            test_mcp_inspector,
-            test_claude_desktop_config,
-        ]
-
-        passed = 0
-        total = len(tests)
-
-        for test in tests:
-            if test():
-                passed += 1
-
-        print(f"\n📊 Test Results: {passed}/{total} passed")
-
-        if passed == total:
-            print("🎉 All tests passed! MCP server is ready to use.")
-        else:
-            print("⚠️  Some tests failed. Check the output above for details.")
-
-    finally:
-        os.chdir(original_dir)
+        self.assertEqual(result["bounding_box_mm"], (10.0, 20.0, 30.0))
 
 
 if __name__ == "__main__":
-    main()
+    unittest.main()
